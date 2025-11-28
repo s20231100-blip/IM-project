@@ -1,0 +1,281 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sensor Monitor Dashboard</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom CSS for Gauges and smooth transitions */
+        body { font-family: 'Inter', sans-serif; background-color: #f4f7f9; }
+        .sensor-card { transition: transform 0.3s ease-in-out, box-shadow 0.3s ease-in-out; }
+        .sensor-card:hover { transform: translateY(-5px); box-shadow: 0 10px 20px rgba(0,0,0,0.1); }
+
+        /* Styles for the radial progress bars (Gauges) */
+        .gauge-container {
+            width: 150px;
+            height: 150px;
+            position: relative;
+            transform: rotate(-90deg); /* Start the circle from the top */
+        }
+        .gauge-ring {
+            stroke-dasharray: 440; /* Circumference for a radius of 70 (2*pi*70 ~= 440) */
+            stroke-dashoffset: 440;
+            transition: stroke-dashoffset 1s ease-out;
+            fill: none;
+            stroke-linecap: round;
+        }
+    </style>
+</head>
+<body class="p-4 md:p-8 min-h-screen">
+    <div class="max-w-4xl mx-auto">
+        <h1 class="text-4xl font-extrabold text-gray-800 mb-2">
+            Real-Time Sensor Dashboard
+        </h1>
+        <p class="text-gray-500 mb-6">
+            Public ID: <span id="public-user-id" class="font-mono text-xs bg-gray-100 p-1 rounded">Loading...</span>
+        </p>
+        <p class="text-sm text-yellow-700 bg-yellow-100 p-3 rounded-lg mb-6">
+            ⚠️ This application simulates sensor data and saves it to a shared public database for real-time viewing.
+        </p>
+
+        <!-- Sensor Display Cards -->
+        <div id="sensor-display" class="grid grid-cols-1 sm:grid-cols-2 gap-6">
+
+            <!-- Humidity Card -->
+            <div id="humidity-card" class="sensor-card bg-white p-6 rounded-xl shadow-lg flex flex-col items-center">
+                <h2 class="text-xl font-semibold text-blue-600 mb-4">Humidity (%)</h2>
+                <div class="gauge-container">
+                    <svg viewBox="0 0 150 150" class="w-full h-full">
+                        <!-- Background Circle -->
+                        <circle cx="75" cy="75" r="70" stroke="#e0e7ff" stroke-width="10" fill="none"/>
+                        <!-- Foreground Arc (Blue) -->
+                        <circle id="humidity-gauge" class="gauge-ring" cx="75" cy="75" r="70" stroke="#3b82f6" stroke-width="10" />
+                    </svg>
+                    <!-- Text Display (Center) -->
+                    <div class="absolute inset-0 flex flex-col items-center justify-center transform rotate-90" style="transform: rotate(90deg);">
+                        <span id="humidity-value" class="text-4xl font-bold text-blue-800">0</span>
+                        <span class="text-lg text-gray-500">%</span>
+                    </div>
+                </div>
+                <p class="mt-4 text-sm text-gray-600">Optimal range: 40% - 60%</p>
+            </div>
+
+            <!-- Brightness Card -->
+            <div id="brightness-card" class="sensor-card bg-white p-6 rounded-xl shadow-lg flex flex-col items-center">
+                <h2 class="text-xl font-semibold text-yellow-600 mb-4">Brightness (Lux)</h2>
+                <div class="gauge-container">
+                    <svg viewBox="0 0 150 150" class="w-full h-full">
+                        <!-- Background Circle -->
+                        <circle cx="75" cy="75" r="70" stroke="#fffbe7" stroke-width="10" fill="none"/>
+                        <!-- Foreground Arc (Yellow) -->
+                        <circle id="brightness-gauge" class="gauge-ring" cx="75" cy="75" r="70" stroke="#f59e0b" stroke-width="10" />
+                    </svg>
+                    <!-- Text Display (Center) -->
+                    <div class="absolute inset-0 flex flex-col items-center justify-center transform rotate-90" style="transform: rotate(90deg);">
+                        <span id="brightness-value" class="text-4xl font-bold text-yellow-800">0</span>
+                        <span class="text-lg text-gray-500">Lux</span>
+                    </div>
+                </div>
+                <p class="mt-4 text-sm text-gray-600">Simulated range: 0 - 1000 Lux</p>
+            </div>
+        </div>
+
+        <!-- Simulation Controls -->
+        <div class="mt-8 p-6 bg-gray-50 rounded-xl shadow-inner">
+            <h3 class="text-xl font-semibold text-gray-700 mb-4">Simulation Control</h3>
+            <button id="toggle-sim-button" class="px-6 py-3 rounded-full text-white font-semibold transition-all duration-300 shadow-md hover:shadow-lg">
+                Start Simulation
+            </button>
+            <p id="sim-status" class="mt-3 text-sm font-medium text-green-700">Status: Stopped</p>
+        </div>
+    </div>
+
+    <!-- Firebase Imports and Script -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { setLogLevel } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Set Firestore log level to Debug for visibility
+        setLogLevel('Debug');
+
+        // --- GLOBAL VARIABLES (Mandatory Canvas Globals) ---
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = JSON.parse(typeof __firebase_config !== 'undefined' ? __firebase_config : '{}');
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        // --- FIREBASE INITIALIZATION ---
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+
+        // Public Data Path Constants
+        const SENSOR_DOC_PATH = `/artifacts/${appId}/public/data/sensor_readings`;
+        const SENSOR_DOC_REF = doc(db, SENSOR_DOC_PATH, 'main_sensor');
+        
+        let simInterval = null;
+        let userId = null;
+
+        const humidityValueEl = document.getElementById('humidity-value');
+        const brightnessValueEl = document.getElementById('brightness-value');
+        const humidityGaugeEl = document.getElementById('humidity-gauge');
+        const brightnessGaugeEl = document.getElementById('brightness-gauge');
+        const toggleSimButton = document.getElementById('toggle-sim-button');
+        const simStatusEl = document.getElementById('sim-status');
+        const publicUserIdEl = document.getElementById('public-user-id');
+
+        // --- AUTHENTICATION & INITIAL SETUP ---
+        async function authenticateAndSetup() {
+            try {
+                if (initialAuthToken) {
+                    await signInWithCustomToken(auth, initialAuthToken);
+                } else {
+                    await signInAnonymously(auth);
+                }
+            } catch (error) {
+                console.error("Firebase Auth failed:", error);
+            }
+        }
+
+        onAuthStateChanged(auth, (user) => {
+            if (user) {
+                userId = user.uid;
+                publicUserIdEl.textContent = userId;
+                console.log("User authenticated:", userId);
+                
+                // Start real-time listener after auth is ready
+                setupRealTimeListener();
+                
+                // Setup simulation controls
+                toggleSimButton.addEventListener('click', toggleSimulation);
+                // Initial styling for the button
+                toggleSimButton.classList.add('bg-green-500', 'hover:bg-green-600');
+            } else {
+                console.log("Authentication not complete or failed.");
+            }
+        });
+
+        // --- SIMULATION LOGIC ---
+
+        function generateSensorData() {
+            // Humidity: 30% to 90%
+            const humidity = Math.floor(Math.random() * (90 - 30 + 1)) + 30;
+            // Brightness (Lux): 0 to 1000
+            const brightness = Math.floor(Math.random() * 1001);
+
+            return {
+                humidity: humidity,
+                brightness: brightness,
+                timestamp: new Date().toISOString(),
+                simulatorId: userId
+            };
+        }
+
+        // Function to save data to Firestore
+        async function updateSensorData() {
+            if (!userId) {
+                console.error("Cannot update data: User not authenticated.");
+                return;
+            }
+            const data = generateSensorData();
+            try {
+                // Use setDoc to create/overwrite the main_sensor document
+                await setDoc(SENSOR_DOC_REF, data);
+                console.log("Sensor data updated successfully:", data);
+            } catch (e) {
+                console.error("Error writing document: ", e);
+            }
+        }
+
+        // Toggle simulation interval
+        function toggleSimulation() {
+            if (simInterval) {
+                // Stop simulation
+                clearInterval(simInterval);
+                simInterval = null;
+                simStatusEl.textContent = "Status: Stopped (Awaiting next manual start)";
+                simStatusEl.classList.remove('text-green-700');
+                simStatusEl.classList.add('text-red-700');
+
+                toggleSimButton.textContent = "Start Simulation";
+                toggleSimButton.classList.remove('bg-red-500', 'hover:bg-red-600');
+                toggleSimButton.classList.add('bg-green-500', 'hover:bg-green-600');
+                
+            } else {
+                // Start simulation
+                simInterval = setInterval(updateSensorData, 5000); // Update every 5 seconds
+                simStatusEl.textContent = "Status: Running (Updates every 5s)";
+                simStatusEl.classList.remove('text-red-700');
+                simStatusEl.classList.add('text-green-700');
+
+                toggleSimButton.textContent = "Stop Simulation";
+                toggleSimButton.classList.remove('bg-green-500', 'hover:bg-green-600');
+                toggleSimButton.classList.add('bg-red-500', 'hover:bg-red-600');
+                
+                // Perform first update immediately
+                updateSensorData();
+            }
+        }
+
+        // --- UI UPDATE LOGIC ---
+        function updateGauge(gaugeElement, value, max, color) {
+            const radius = 70; // Matches CSS
+            const circumference = 2 * Math.PI * radius; // Approx 440
+            const maxDashOffset = circumference;
+
+            // Calculate percentage of max value
+            let normalizedValue = Math.min(value, max);
+            let percentage = (normalizedValue / max);
+
+            // Calculate the dash offset based on the percentage
+            // The dash offset is the length of the empty space, so a value of 0% (full bar) means offset 440,
+            // and a value of 100% (empty bar) means offset 0.
+            const offset = maxDashOffset - (percentage * maxDashOffset);
+            
+            gaugeElement.style.strokeDashoffset = offset;
+            gaugeElement.style.stroke = color;
+        }
+
+        function renderSensorData(data) {
+            if (!data) return;
+
+            // 1. Humidity (Max 100)
+            humidityValueEl.textContent = data.humidity;
+            updateGauge(humidityGaugeEl, data.humidity, 100, '#3b82f6'); // Blue
+
+            // 2. Brightness (Max 1000 for visualization scale)
+            brightnessValueEl.textContent = data.brightness;
+            updateGauge(brightnessGaugeEl, data.brightness, 1000, '#f59e0b'); // Yellow
+
+            console.log(`UI updated with: Hum=${data.humidity}%, Lux=${data.brightness}`);
+        }
+
+        // --- REAL-TIME LISTENER ---
+        function setupRealTimeListener() {
+            if (!userId) {
+                console.error("Cannot set up listener: User ID is missing.");
+                return;
+            }
+
+            // Listen for real-time updates on the main sensor document
+            onSnapshot(SENSOR_DOC_REF, (docSnapshot) => {
+                if (docSnapshot.exists()) {
+                    const data = docSnapshot.data();
+                    renderSensorData(data);
+                } else {
+                    console.log("No sensor data found. Starting with default 0.");
+                    renderSensorData({ humidity: 0, brightness: 0 });
+                }
+            }, (error) => {
+                console.error("Error listening to sensor data:", error);
+            });
+        }
+
+        // Start the authentication process
+        authenticateAndSetup();
+    </script>
+</body>
+</html>
